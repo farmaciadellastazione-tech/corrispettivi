@@ -113,7 +113,7 @@ function writeToSheet(fields, dateStr, note, cassa) {
 }
 
 // Nota nascosta sulla cella Fatture (J): quanto di quell'importo viene dallo
-// scontrino. Torna null se la nota non c'è (righe scritte prima della v1.4.1).
+// scontrino. Torna null se la nota non c'è (righe scritte prima di questa correzione).
 const NOTA_QUOTA = 'da scontrino: ';
 function quotaScontrino(cell) {
   let t = '';
