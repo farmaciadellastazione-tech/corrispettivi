@@ -65,10 +65,22 @@ function writeToSheet(fields, dateStr, note) {
   // tutte vuote), preserva un'eventuale fattura già inserita a mano ("fattura
   // attiva") sommandola invece di sovrascriverla. Non si guarda la colonna A:
   // la data può essere sia un oggetto Date sia già un'etichetta testuale.
+  //
+  // Quando lo scontrino viene sovrascritto, in colonna J si sostituisce solo la
+  // quota che veniva dallo scontrino precedente (salvata in una nota nascosta
+  // della cella, "da scontrino: 40"): le fatture registrate a mano restano.
+  // Righe scritte prima di questa nota: vale la regola vecchia (si sovrascrive).
   const rowVals      = sheet.getRange(targetRow, 1, 1, 11).getValues()[0];
   const isFirstEntry = [1,2,3,4,5,6,7,8,10].every(i => !(parseFloat(rowVals[i]) || 0));
-  const existingFatt = isFirstEntry ? (parseFloat(sheet.getRange(targetRow, 10).getValue()) || 0) : 0;
-  const fatture      = existingFatt + (parseFloat(fields.fatture) || 0);
+  const fattCell     = sheet.getRange(targetRow, 10);
+  const cellFatt     = parseFloat(rowVals[9]) || 0;
+  const prevQuota    = quotaScontrino(fattCell);
+  const newQuota     = parseFloat(fields.fatture) || 0;
+  let existingFatt;
+  if (isFirstEntry)            existingFatt = cellFatt;
+  else if (prevQuota !== null) existingFatt = cellFatt - prevQuota;
+  else                         existingFatt = 0;
+  const fatture      = Math.round((existingFatt + newQuota) * 100) / 100;
 
   const F     = fields;
   const total = [F.asl, F.farmaco, F.parafarmaco, F.varie, F.servizi0, F.serviziIva, F.shopper, F.dpi]
@@ -81,9 +93,28 @@ function writeToSheet(fields, dateStr, note) {
     n(F.servizi0), n(F.serviziIva), n(F.shopper), n(F.dpi), n(fatture), n(F.scontrini)
   ]]);
   sheet.getRange(targetRow, 12).setFormula(`=SUM(B${targetRow}:J${targetRow})-K${targetRow}`);
-  sheet.getRange(targetRow, 13).setValue(note);
+  try { fattCell.setNote(NOTA_QUOTA + newQuota); } catch (e) { /* nota non essenziale */ }
+
+  // Colonna M: non cancellare i n. di fattura già annotati; la nota dello
+  // scontrino si aggiunge solo se non vuota e non già presente.
+  const notaCell     = sheet.getRange(targetRow, 13);
+  const existingNote = String(notaCell.getValue() || '').trim();
+  const nota         = String(note || '').trim();
+  if (nota && existingNote.split(' · ').indexOf(nota) < 0) {
+    notaCell.setValue(existingNote ? existingNote + ' · ' + nota : nota);
+  }
 
   return { date: label, tab: monthName, total: total };
+}
+
+// Nota nascosta sulla cella Fatture (J): quanto di quell'importo viene dallo
+// scontrino. Torna null se la nota non c'è (righe scritte prima di questa correzione).
+const NOTA_QUOTA = 'da scontrino: ';
+function quotaScontrino(cell) {
+  let t = '';
+  try { t = String(cell.getNote() || ''); } catch (e) { return null; }
+  const m = t.match(/da scontrino:\s*(-?[\d.]+)/);
+  return m ? parseFloat(m[1]) : null;
 }
 
 function n(x) { const v = parseFloat(x); return v ? v : ''; }
