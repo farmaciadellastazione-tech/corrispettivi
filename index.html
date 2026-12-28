@@ -92,6 +92,9 @@
   .setting-row input:focus { border-color: var(--accent); }
   .btn-save { align-self: flex-end; background: var(--accent); border: none; border-radius: 8px; padding: 13px 24px; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; }
   .btn-save:active { opacity: 0.85; }
+  .assegna-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .assegna-row span { flex: 1; font-weight: 700; }
+  .assegna-row select { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; color: var(--text); font-size: 16px; }
   #report-panel { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; flex-direction: column; gap: 12px; }
   #report-panel.show { display: flex; }
   .report-ok  { background: rgba(34,197,94,0.07); border: 1px solid rgba(34,197,94,0.2); border-radius: 8px; padding: 12px 14px; font-size: 15px; color: var(--green); }
@@ -142,6 +145,8 @@
     <div class="date-row"><span>Data</span><input type="date" id="date-input"></div>
     <div id="warn-date" class="warn-banner" style="display:none"><strong>⚠️ Data diversa da oggi</strong>Lo scontrino riporta una data diversa — controlla se è stato battuto dopo la mezzanotte.</div>
     <div id="warn-overwrite" class="warn-banner" style="display:none"><strong>⚠️ Dati precedenti sostituiti</strong>La nuova analisi ha sovrascritto i valori già presenti.</div>
+    <div id="warn-lettura" class="warn-banner" style="display:none"><strong>⚠️ Controlla la lettura</strong><span id="warn-lettura-text"></span></div>
+    <div id="assegna-box" class="warn-banner" style="display:none"><strong>⚠️ Reparti da assegnare</strong>Scegli in quale colonna mettere questi importi.<div id="assegna-rows"></div></div>
     <div id="result-rows"></div>
     <div class="note-section"><label for="note-input">Note</label><textarea id="note-input" rows="2" placeholder="es. n1/PA, bilancia…"></textarea></div>
     <div class="total-row"><span class="total-label">Totale reparti</span><span class="total-value" id="total-display">€ 0,00</span></div>
@@ -197,7 +202,7 @@
     </div>
     <button class="btn-save" onclick="saveSettings()">Salva</button>
   </div>
-  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.3.9</div>
+  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.7</div>
   <button onclick="window.close()" style="width:100%;background:transparent;border:1px solid var(--border);border-radius:12px;padding:14px;color:var(--muted);font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px;">✕ Chiudi app</button>
 </main>
 <script>
@@ -211,6 +216,19 @@ const FIELDS = [
 ];
 let imgB64 = null, imgType = 'image/jpeg';
 let writing = false;
+let daAssegnare = [];   // reparti senza colonna certa: [{nome, importo, campo}]
+let totaleScontrino = null, totaleConfermato = null;   // controllo del totale prima di scrivere
+
+// Cassa nuova: colonna del foglio in base al NOME del reparto (i numeri sono cambiati).
+// VARIE 05 = occhiali da lettura → Varie (deciso il 28/12/2026).
+// PRODOTTI ESENTI non c'è apposta: la colonna non è confermata e l'app la chiede
+// ogni volta. Quando si saprà, basta aggiungere qui una riga.
+const REPARTI = {
+  'ASL': 'asl', 'FARMACO': 'farmaco', 'PARAFARMACO': 'parafarmaco',
+  'VARIE': 'varie', 'VARIE 04': 'varie', 'VARIE 05': 'varie',
+  'SERVIZI NON DETRAIBILI': 'serviziIva', 'NOLEGGI E SERVIZI': 'serviziIva',
+  'SERVIZI ESENTI': 'servizi0', 'SHOPPER': 'shopper', 'DPI': 'dpi',
+};
 
 window.addEventListener('load', () => {
   document.getElementById('gemini-key-input').value = localStorage.getItem('gemini_key') || '';
@@ -268,28 +286,24 @@ async function analyzeImage() {
   document.getElementById('analyze-btn').disabled = true;
   try {
     const prompt =
-      'Sei un assistente per una farmacia italiana. Analizza questo scontrino Z ' +
-      '(Rapporto Reparti Z) e restituisci SOLO un JSON valido.\n\n' +
-      'Reparti del registratore di cassa:\n' +
-      '01-USL/ASL: ricette SSN — SEMPRE un numero positivo → campo "asl"\n' +
-      '   ATTENZIONE: in quello stesso spazio può comparire uno scontrino annullato\n' +
-      '   (valore NEGATIVO). In quel caso metti il valore assoluto (positivo) in\n' +
-      '   "scontrini", non in "asl". "asl" deve essere sempre ≥ 0.\n' +
-      '02-FARMACO: usa "AL NETTO DI SCONTI/MAGG.", NON il lordo\n' +
-      '03-PARAFARMACO: usa "AL NETTO DI SCONTI/MAGG.", NON il lordo\n' +
-      '04-VARIE: varie\n' +
-      '05-SERVIZI IVA 0: servizi esenti IVA (0 se assente)\n' +
-      '06-SERVIZI 22%/IVAti: servizi con IVA\n' +
-      'SHOPPER: sacchetti (0 se assente)\n' +
-      'DPI: dispositivi protezione individuale (0 se assente)\n' +
-      'FATTURE: fatture/note credito (0 se assente)\n' +
-      'Scontrini annullati: valore assoluto (positivo) degli scontrini annullati\n' +
-      '   (0 se assente). NB: il foglio li sottrae già automaticamente.\n\n' +
-      'La DATA è in fondo allo scontrino, vicino a "DOC. GEST." o "CASSA" ' +
-      '(formato gg-mm-aaaa). NON usare la "DATA ULTIMO AZZERAMENTO".\n\n' +
-      'Restituisci SOLO questo JSON (valori numerici con punto decimale, 0 se assente):\n' +
-      '{"data":"YYYY-MM-DD","asl":0,"farmaco":0,"parafarmaco":0,"varie":0,' +
-      '"servizi0":0,"serviziIva":0,"shopper":0,"dpi":0,"fatture":0,"scontrini":0}';
+      'Sei un assistente per una farmacia italiana. Leggi lo scontrino "REPARTI GIORNO" ' +
+      'del registratore di cassa e restituisci SOLO un JSON valido.\n\n' +
+      'Ogni reparto è un blocco così:\n' +
+      'REPARTO 1            GRUPPO 1\n' +
+      'FARMACO      246X    3.204,96   ← nome del reparto, numero pezzi, importo LORDO\n' +
+      'CLIENTI                   158   ← numero di clienti: NON è un importo, ignoralo\n' +
+      'SCONTO/MAGG.  57X     -121,87   ← può mancare\n\n' +
+      'In "reparti" metti TUTTI i reparti stampati, uno per blocco, nell\'ordine:\n' +
+      '- "nome": il nome esattamente come stampato (es. "VARIE" e "VARIE 05" sono reparti diversi)\n' +
+      '- "lordo": l\'importo sulla riga del nome\n' +
+      '- "sconto": l\'importo di SCONTO/MAGG. di quel blocco con il suo segno (es. -121.87), 0 se manca\n' +
+      'Non calcolare e non correggere nulla: riporta i numeri stampati.\n' +
+      '"totaleLordo" e "totaleSconto" sono TOT.LORDO e SCONTO/MAGG. sotto TOTALE GENERALE ' +
+      '(TOTALE GENERALE non è un reparto).\n' +
+      '"data" è la data in fondo, accanto a "DOC.GEST." (stampata gg/mm/aa), nel formato YYYY-MM-DD; ' +
+      '"" se non si legge.\n' +
+      'Se lo scontrino non contiene reparti (es. AZZERAMENTO) lascia "reparti" vuoto.\n' +
+      'I numeri usano il punto decimale e nessun separatore delle migliaia.';
 
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${key}`,
@@ -309,19 +323,16 @@ async function analyzeImage() {
             responseSchema: {
               type: 'object',
               properties: {
-                data:        { type: 'string' },
-                asl:         { type: 'number' },
-                farmaco:     { type: 'number' },
-                parafarmaco: { type: 'number' },
-                varie:       { type: 'number' },
-                servizi0:    { type: 'number' },
-                serviziIva:  { type: 'number' },
-                shopper:     { type: 'number' },
-                dpi:         { type: 'number' },
-                fatture:     { type: 'number' },
-                scontrini:   { type: 'number' }
+                data:    { type: 'string' },
+                reparti: { type: 'array', items: {
+                  type: 'object',
+                  properties: { nome: { type: 'string' }, lordo: { type: 'number' }, sconto: { type: 'number' } },
+                  required: ['nome', 'lordo', 'sconto']
+                } },
+                totaleLordo:  { type: 'number' },
+                totaleSconto: { type: 'number' }
               },
-              required: ['data','asl','farmaco','parafarmaco','varie','servizi0','serviziIva','shopper','dpi','fatture','scontrini']
+              required: ['data', 'reparti', 'totaleLordo', 'totaleSconto']
             }
           }
         })
@@ -338,37 +349,87 @@ async function analyzeImage() {
     try {
       parsed = JSON.parse(text);
     } catch(e1) {
-      const match = text.match(/\{[\s\S]*\}/);
-      if (match) {
-        try { parsed = JSON.parse(match[0]); }
-        catch(e2) { throw new Error('JSON non valido: ' + match[0].substring(0, 200)); }
-      } else if (text.startsWith('{')) {
-        // JSON troncato — tenta riparazione rimuovendo l'ultimo campo incompleto
-        const repaired = text.replace(/,?\s*"[^"]*"\s*:\s*[^,{}\]]*$/, '') + '}';
-        try { parsed = JSON.parse(repaired); }
-        catch(e3) { throw new Error((finishReason !== 'STOP' ? 'Risposta interrotta (' + finishReason + '): ' : 'Risposta non valida: ') + text.substring(0, 200)); }
-      } else {
-        // fallback: testo chiave-valore "data 2026 06 25 asl 0 farmaco 0 ..."
-        const kv = {};
-        const dateM = text.match(/data\s+(\d{4})[\s\-](\d{2})[\s\-](\d{2})/i);
-        if (dateM) kv.data = dateM[1] + '-' + dateM[2] + '-' + dateM[3];
-        ['asl','farmaco','parafarmaco','varie','servizi0','serviziIva','shopper','dpi','fatture','scontrini'].forEach(k => {
-          const m = text.match(new RegExp(k + '\\s+([\\d.,]+)', 'i'));
-          kv[k] = m ? parseFloat(m[1].replace(',', '.')) || 0 : 0;
-        });
-        if (!kv.data) throw new Error('Risposta non valida: ' + text.substring(0, 200));
-        parsed = kv;
-      }
+      throw new Error((finishReason !== 'STOP' ? 'Risposta interrotta (' + finishReason + '): ' : 'Risposta non valida: ') + text.substring(0, 200));
     }
+    const letto = leggiReparti(parsed);
     hideStatus();
-    renderResult(parsed);
+    renderResult(letto);
   } catch(err) {
     hideStatus(); showError(err.message);
     document.getElementById('analyze-btn').disabled = false;
   }
 }
 
+const cent = x => Math.round((Number(x) || 0) * 100) / 100;
+const euro = x => '€ ' + cent(x).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+// Dai reparti letti sullo scontrino alle colonne del foglio: netto = lordo + sconto
+// (lo sconto è stampato negativo). Controlla la somma con il totale generale.
+function leggiReparti(letto) {
+  const reparti = letto.reparti || [];
+  if (!reparti.length) {
+    throw new Error('Nessun reparto trovato: fotografa lo scontrino "REPARTI GIORNO", non quello di AZZERAMENTO.');
+  }
+  const r = { data: /^\d{4}-\d{2}-\d{2}$/.test(letto.data || '') ? letto.data : '', daAssegnare: [], avviso: '' };
+  FIELDS.forEach(f => { r[f.key] = 0; });
+  let somma = 0;
+  reparti.forEach(rep => {
+    const nome    = String(rep.nome || '').toUpperCase().replace(/\s+/g, ' ').trim();
+    const importo = cent(cent(rep.lordo) + cent(rep.sconto));
+    const campo   = REPARTI[nome.replace(/^REPARTO /, '')];
+    somma += importo;
+    // Un importo negativo è di solito un annullo: la colonna la sceglie l'utente.
+    if (campo && importo >= 0) r[campo] = cent(r[campo] + importo);
+    else if (importo) r.daAssegnare.push({ nome: nome || 'SENZA NOME', importo });
+  });
+  const totale = cent(cent(letto.totaleLordo) + cent(letto.totaleSconto));
+  r.totale = totale;
+  const avvisi = [];
+  if (Number(letto.totaleSconto) > 0 || reparti.some(rep => Number(rep.sconto) > 0)) {
+    avvisi.push('Uno sconto è stato letto senza il segno meno: confronta gli importi con lo scontrino.');
+  }
+  if (cent(somma) !== totale) {
+    avvisi.push('La somma dei reparti (' + euro(somma) + ') non torna con il totale dello scontrino (' + euro(totale) + '): confronta gli importi.');
+  }
+  if (!r.data) avvisi.push('Data non letta: controllala.');
+  r.avviso = avvisi.join(' ');
+  return r;
+}
+
+function mostraDaAssegnare() {
+  const box = document.getElementById('assegna-rows'); box.innerHTML = '';
+  daAssegnare.forEach((rep, i) => {
+    const row = document.createElement('div'); row.className = 'assegna-row';
+    const label = document.createElement('span'); label.textContent = rep.nome + ' ' + euro(rep.importo);
+    const sel = document.createElement('select');
+    sel.innerHTML = '<option value="">— colonna —</option>' +
+      FIELDS.map(f => `<option value="${f.key}">${f.label}</option>`).join('');
+    sel.addEventListener('change', () => assegnaReparto(i, sel.value));
+    row.appendChild(label); row.appendChild(sel); box.appendChild(row);
+  });
+  document.getElementById('assegna-box').style.display = daAssegnare.length ? 'block' : 'none';
+}
+
+// Somma l'importo del reparto nella colonna scelta; se era già in un'altra lo toglie da lì.
+function assegnaReparto(i, campo) {
+  const rep = daAssegnare[i];
+  const somma = (key, importo) => {
+    const el = document.getElementById('f-' + key);
+    if (key === 'scontrini') importo = -importo;   // annullati: in positivo, il foglio li sottrae
+    el.value = fmt(cent(parse(el.value) + importo));
+  };
+  if (rep.campo) somma(rep.campo, -rep.importo);
+  rep.campo = campo;
+  if (campo) somma(campo, rep.importo);
+  calcTotal();
+}
+
 function renderResult(data) {
+  totaleScontrino = data.totale ?? null; totaleConfermato = null;
+  daAssegnare = (data.daAssegnare || []).map(r => ({ nome: r.nome, importo: r.importo, campo: '' }));
+  mostraDaAssegnare();
+  document.getElementById('warn-lettura-text').textContent = data.avviso || '';
+  document.getElementById('warn-lettura').style.display = data.avviso ? 'block' : 'none';
   const card = document.getElementById('result-card');
   const alreadyFilled = card.style.display === 'block' &&
     Array.from(document.querySelectorAll('.row-edit')).some(el => el.value.trim() !== '');
@@ -393,23 +454,34 @@ function renderResult(data) {
 function fmt(n)   { return n ? parseFloat(n).toFixed(2).replace('.', ',') : ''; }
 function parse(s) { return s ? parseFloat(s.replace(',', '.')) || 0 : 0; }
 
-function calcTotal() {
+function totaleCampi() {
   let t = 0;
   FIELDS.forEach(f => {
     const el = document.getElementById('f-' + f.key);
     if (!el) return;
     t += f.key === 'scontrini' ? -parse(el.value) : parse(el.value);
   });
-  document.getElementById('total-display').textContent = '€ ' + t.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return cent(t);
 }
+
+function calcTotal() { document.getElementById('total-display').textContent = euro(totaleCampi()); }
 
 async function writeToSheet() {
   const date = document.getElementById('date-input').value;
   if (!date) return showError('Seleziona la data.');
   const fields = {}; FIELDS.forEach(f => { fields[f.key] = parse(document.getElementById('f-' + f.key)?.value); });
   const note = document.getElementById('note-input').value.trim();
+  const senzaColonna = daAssegnare.filter(r => !r.campo).map(r => r.nome);
+  if (senzaColonna.length) return showError('Scegli la colonna per: ' + senzaColonna.join(', ') + '.');
+  // Totale diverso dallo scontrino (importi corretti a mano): serve una seconda pressione.
+  const totale = totaleCampi();
+  if (totaleScontrino !== null && totale !== totaleScontrino && totale !== totaleConfermato) {
+    totaleConfermato = totale;
+    return showError('Il totale (' + euro(totale) + ') è diverso da quello dello scontrino (' + euro(totaleScontrino) + '). Se è voluto, premi di nuovo "Scrivi nel foglio".');
+  }
   if (writing) return;  // un salvataggio è già in corso: niente doppio invio
   writing = true;
+  document.getElementById('error-box').style.display = 'none';
   setStatus('Scrittura nel foglio…'); document.getElementById('write-btn').disabled = true;
   try {
     const resp = await fetch(getUrl(), { method: 'POST', body: JSON.stringify({ fields, date, note }) });
@@ -432,6 +504,7 @@ function hideStatus()  { document.getElementById('status-box').style.display = '
 function showError(m)  { const el = document.getElementById('error-box'); el.textContent = '⚠️ ' + m; el.style.display = 'block'; el.scrollIntoView({behavior:'smooth',block:'nearest'}); }
 
 function resetAll() {
+  daAssegnare = []; totaleScontrino = null; totaleConfermato = null;
   imgB64 = null; document.getElementById('file-input').value = ''; document.getElementById('file-input2').value = '';
   document.getElementById('upload-area').style.display = '';
   document.getElementById('file-btn').style.display = '';
