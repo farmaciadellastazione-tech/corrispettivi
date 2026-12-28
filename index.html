@@ -202,7 +202,7 @@
     </div>
     <button class="btn-save" onclick="saveSettings()">Salva</button>
   </div>
-  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.5</div>
+  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.6</div>
   <button onclick="window.close()" style="width:100%;background:transparent;border:1px solid var(--border);border-radius:12px;padding:14px;color:var(--muted);font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px;">✕ Chiudi app</button>
 </main>
 <script>
@@ -217,6 +217,7 @@ const FIELDS = [
 let imgB64 = null, imgType = 'image/jpeg';
 let writing = false;
 let daAssegnare = [];   // reparti senza colonna certa: [{nome, importo, campo}]
+let totaleScontrino = null, totaleConfermato = null;   // controllo del totale prima di scrivere
 
 // Cassa nuova: colonna del foglio in base al NOME del reparto (i numeri sono cambiati).
 // VARIE 05 e PRODOTTI ESENTI non ci sono apposta: la colonna non è confermata e
@@ -376,11 +377,16 @@ function leggiReparti(letto) {
     const importo = cent(cent(rep.lordo) + cent(rep.sconto));
     const campo   = REPARTI[nome.replace(/^REPARTO /, '')];
     somma += importo;
-    if (campo) r[campo] = cent(r[campo] + importo);
+    // Un importo negativo è di solito un annullo: la colonna la sceglie l'utente.
+    if (campo && importo >= 0) r[campo] = cent(r[campo] + importo);
     else if (importo) r.daAssegnare.push({ nome: nome || 'SENZA NOME', importo });
   });
   const totale = cent(cent(letto.totaleLordo) + cent(letto.totaleSconto));
+  r.totale = totale;
   const avvisi = [];
+  if (Number(letto.totaleSconto) > 0 || reparti.some(rep => Number(rep.sconto) > 0)) {
+    avvisi.push('Uno sconto è stato letto senza il segno meno: confronta gli importi con lo scontrino.');
+  }
   if (cent(somma) !== totale) {
     avvisi.push('La somma dei reparti (' + euro(somma) + ') non torna con il totale dello scontrino (' + euro(totale) + '): confronta gli importi.');
   }
@@ -396,8 +402,7 @@ function mostraDaAssegnare() {
     const label = document.createElement('span'); label.textContent = rep.nome + ' ' + euro(rep.importo);
     const sel = document.createElement('select');
     sel.innerHTML = '<option value="">— colonna —</option>' +
-      FIELDS.filter(f => f.key !== 'fatture' && f.key !== 'scontrini')
-            .map(f => `<option value="${f.key}">${f.label}</option>`).join('');
+      FIELDS.map(f => `<option value="${f.key}">${f.label}</option>`).join('');
     sel.addEventListener('change', () => assegnaReparto(i, sel.value));
     row.appendChild(label); row.appendChild(sel); box.appendChild(row);
   });
@@ -409,6 +414,7 @@ function assegnaReparto(i, campo) {
   const rep = daAssegnare[i];
   const somma = (key, importo) => {
     const el = document.getElementById('f-' + key);
+    if (key === 'scontrini') importo = -importo;   // annullati: in positivo, il foglio li sottrae
     el.value = fmt(cent(parse(el.value) + importo));
   };
   if (rep.campo) somma(rep.campo, -rep.importo);
@@ -418,6 +424,7 @@ function assegnaReparto(i, campo) {
 }
 
 function renderResult(data) {
+  totaleScontrino = data.totale ?? null; totaleConfermato = null;
   daAssegnare = (data.daAssegnare || []).map(r => ({ nome: r.nome, importo: r.importo, campo: '' }));
   mostraDaAssegnare();
   document.getElementById('warn-lettura-text').textContent = data.avviso || '';
@@ -446,15 +453,17 @@ function renderResult(data) {
 function fmt(n)   { return n ? parseFloat(n).toFixed(2).replace('.', ',') : ''; }
 function parse(s) { return s ? parseFloat(s.replace(',', '.')) || 0 : 0; }
 
-function calcTotal() {
+function totaleCampi() {
   let t = 0;
   FIELDS.forEach(f => {
     const el = document.getElementById('f-' + f.key);
     if (!el) return;
     t += f.key === 'scontrini' ? -parse(el.value) : parse(el.value);
   });
-  document.getElementById('total-display').textContent = '€ ' + t.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return cent(t);
 }
+
+function calcTotal() { document.getElementById('total-display').textContent = euro(totaleCampi()); }
 
 async function writeToSheet() {
   const date = document.getElementById('date-input').value;
@@ -463,6 +472,12 @@ async function writeToSheet() {
   const note = document.getElementById('note-input').value.trim();
   const senzaColonna = daAssegnare.filter(r => !r.campo).map(r => r.nome);
   if (senzaColonna.length) return showError('Scegli la colonna per: ' + senzaColonna.join(', ') + '.');
+  // Totale diverso dallo scontrino (importi corretti a mano): serve una seconda pressione.
+  const totale = totaleCampi();
+  if (totaleScontrino !== null && totale !== totaleScontrino && totale !== totaleConfermato) {
+    totaleConfermato = totale;
+    return showError('Il totale (' + euro(totale) + ') è diverso da quello dello scontrino (' + euro(totaleScontrino) + '). Se è voluto, premi di nuovo "Scrivi nel foglio".');
+  }
   if (writing) return;  // un salvataggio è già in corso: niente doppio invio
   writing = true;
   document.getElementById('error-box').style.display = 'none';
@@ -488,7 +503,7 @@ function hideStatus()  { document.getElementById('status-box').style.display = '
 function showError(m)  { const el = document.getElementById('error-box'); el.textContent = '⚠️ ' + m; el.style.display = 'block'; el.scrollIntoView({behavior:'smooth',block:'nearest'}); }
 
 function resetAll() {
-  daAssegnare = [];
+  daAssegnare = []; totaleScontrino = null; totaleConfermato = null;
   imgB64 = null; document.getElementById('file-input').value = ''; document.getElementById('file-input2').value = '';
   document.getElementById('upload-area').style.display = '';
   document.getElementById('file-btn').style.display = '';

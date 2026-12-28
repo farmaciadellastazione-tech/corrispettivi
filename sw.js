@@ -1,4 +1,4 @@
-const CACHE = 'scontrino-z-v25';
+const CACHE = 'scontrino-z-v26';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

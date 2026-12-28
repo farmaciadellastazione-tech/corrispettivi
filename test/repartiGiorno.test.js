@@ -172,3 +172,47 @@ test('dopo aver scelto la colonna e scritto, il messaggio di errore sparisce', a
   assert.strictEqual(app.scritture.length, 1);
   assert.strictEqual(app.el('error-box').style.display, 'none');
 });
+
+test('sconto letto senza il segno meno: avviso, anche se i totali tornano', () => {
+  const r = loadApp().api.leggiReparti(conReparti([rep('FARMACO', 3204.96, 121.87), rep('PARAFARMACO', 674.78, 62.23)]));
+  assert.match(r.avviso, /sconto/i);
+});
+
+test('un reparto negativo (annullo) non finisce da solo nella sua colonna', async () => {
+  const app = loadApp();
+  const r = app.api.leggiReparti(conReparti([rep('ASL', -20), rep('FARMACO', 100)]));
+  assert.strictEqual(r.asl, 0);
+  assert.deepStrictEqual(r.daAssegnare, [{ nome: 'ASL', importo: -20 }]);
+  // assegnato a "Scont. annullati" va in positivo: il foglio lo sottrae già
+  app.mostra(r);
+  app.api.assegnaReparto(0, 'scontrini');
+  assert.strictEqual(app.el('f-scontrini').value, '20,00');
+  await app.api.writeToSheet();
+  assert.strictEqual(app.scritture.length, 1);
+  assert.strictEqual(app.scritture[0].fields.scontrini, 20);
+});
+
+test('tra le colonne da scegliere ci sono anche Fatture e Scont. annullati', () => {
+  const app = loadApp();
+  app.mostra(app.api.leggiReparti(conReparti([rep('FATTURE', 150), rep('FARMACO', 100)])));
+  const select = app.el('assegna-rows').children[0].children[1];
+  assert.match(select.innerHTML, /value="fatture"/);
+  assert.match(select.innerHTML, /value="scontrini"/);
+});
+
+test('se il totale non è quello dello scontrino si scrive solo premendo una seconda volta', async () => {
+  const app = loadApp();
+  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.el('f-dpi').value = '39,60';          // scritto a mano...
+  app.api.assegnaReparto(0, 'dpi');         // ...e poi anche scelto: 79,20
+  await app.api.writeToSheet();
+  assert.strictEqual(app.scritture.length, 0);
+  assert.match(app.el('error-box').textContent, /3\.790,74.*3\.751,14/);
+
+  app.el('f-dpi').value = '100,00';         // totale cambiato: serve una nuova conferma
+  await app.api.writeToSheet();
+  assert.strictEqual(app.scritture.length, 0);
+  await app.api.writeToSheet();             // stesso totale, seconda pressione: voluto
+  assert.strictEqual(app.scritture.length, 1);
+  assert.strictEqual(app.scritture[0].fields.dpi, 100);
+});
