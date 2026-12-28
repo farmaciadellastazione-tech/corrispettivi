@@ -4,7 +4,8 @@
 const MONTH_NAMES = ['GENNAIO','FEBBRAIO','MARZO','APRILE','MAGGIO','GIUGNO',
                      'LUGLIO','AGOSTO','SETTEMBRE','OTTOBRE','NOVEMBRE','DICEMBRE'];
 const DAY_NAMES   = ['dom','lun','mar','mer','gio','ven','sab'];
-const FOGLI          = { 2026: '1sXz2Mh3jTeTElGy0UAIw8UgO9RSuHaV5QOXNPJVMjo4' };
+const FOGLI          = { 2026: '1sXz2Mh3jTeTElGy0UAIw8UgO9RSuHaV5QOXNPJVMjo4',
+                         2027: '1LVCiUbH5LGW2-Lkov2nGTuEf20kYMnEPjVKgfBEzw9s' };
 const RECIPIENT_EMAIL = 'antonella.nordi@studioassociatobc.com';
 const COL_HEADERS     = ['Data','ASL','Farmaco','Parafarmaco','Varie','Servizi 0%','Servizi IVAti','Shopper','DPI','Fatture','Scont. annullati','Totale','Note'];
 
@@ -259,6 +260,64 @@ function riparaDate(year) {
     range.setNumberFormat('@');
     range.setValues(p.labels);
     report.push(p.monthName + ': ' + p.fixed + ' date corrette');
+  });
+  Logger.log(report.join('\n'));
+  return report;
+}
+
+// Foglio dell'anno nuovo: si copia su Drive il foglio dell'anno prima, si mette l'ID
+// in FOGLI e si lancia UNA VOLTA dall'editor Apps Script preparaAnno2027().
+// Per ogni mese: titolo "MESE anno", importi (B–K), note (M) e note nascoste vuoti,
+// formula del totale (L) riscritta, date in colonna A riscritte come testo.
+// Intestazioni e righe TOTALI/PERCENTUALI non si toccano.
+// Prima controlla tutti i mesi: se qualcosa non torna si ferma senza modificare nulla.
+// Un mese che ha già le date dell'anno nuovo viene saltato: rilanciarla non cancella
+// i dati già inseriti. Le date si scrivono per ultime, così un mese interrotto a metà
+// viene rifatto al lancio successivo.
+function preparaAnno2027() { return preparaAnno(2027); }
+
+function preparaAnno(year) {
+  const ssId = FOGLI[year];
+  if (!ssId) throw new Error('Foglio ' + year + ' non configurato nella costante FOGLI');
+  if (!FOGLI[year - 1]) throw new Error('Il foglio ' + year + ' non è la copia di un anno precedente: non si può svuotare.');
+  Object.keys(FOGLI).forEach(y => {
+    if (Number(y) !== Number(year) && FOGLI[y] === ssId) {
+      throw new Error('FOGLI: ' + year + ' e ' + y + ' puntano allo stesso foglio. Nessuna modifica.');
+    }
+  });
+  const ss = SpreadsheetApp.openById(ssId);
+
+  const report = [], plans = [];
+  MONTH_NAMES.forEach((monthName, m) => {
+    const stop  = msg => { throw new Error(monthName + ': ' + msg + '. Nessuna modifica al foglio.'); };
+    const sheet = ss.getSheetByName(monthName);
+    if (!sheet) stop('tab non trovato');
+    const colA   = sheet.getRange(1, 1, sheet.getLastRow(), 1).getValues().map(r => r[0]);
+    const header = colA.findIndex(v => String(v).trim() === 'Data');
+    if (header < 0) stop('intestazione "Data" non trovata');
+    const days     = new Date(year, m + 1, 0).getDate();
+    const labelsOf = y => Array.from({ length: days }, (_, i) => formatLabel(new Date(y, m, i + 1, 12)));
+    const current  = Array.from({ length: days }, (_, i) => rowLabel(colA[header + 1 + i]));
+    const same     = labels => labels.every((l, i) => l === current[i]);
+    if (same(labelsOf(year))) { report.push(monthName + ': già pronto, non toccato'); return; }
+    if (!same(labelsOf(year - 1))) stop('le date non sono quelle del ' + (year - 1));
+    // Febbraio dopo un anno bisestile: la riga del 29 va tolta a mano prima.
+    const after = colA[header + 1 + days];
+    if (after !== undefined && rowLabel(after) !== null) stop('c\'è una riga-giorno in più (' + rowLabel(after) + ')');
+    plans.push({ sheet, monthName, first: header + 2, days, labels: labelsOf(year).map(l => [l]) });
+  });
+
+  plans.forEach(p => {
+    p.sheet.getRange(p.first, 2, p.days, 10).clearContent();
+    p.sheet.getRange(p.first, 13, p.days, 1).clearContent();
+    p.sheet.getRange(p.first, 1, p.days, 13).clearNote();
+    p.sheet.getRange(p.first, 12, p.days, 1).setFormulas(p.labels.map((_, i) => {
+      const row = p.first + i;
+      return ['=SUM(B' + row + ':J' + row + ')-K' + row];
+    }));
+    p.sheet.getRange(1, 1).setNumberFormat('@').setValue(p.monthName + ' ' + year);
+    p.sheet.getRange(p.first, 1, p.days, 1).setNumberFormat('@').setValues(p.labels);
+    report.push(p.monthName + ': pronto');
   });
   Logger.log(report.join('\n'));
   return report;
