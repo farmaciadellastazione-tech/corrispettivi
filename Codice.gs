@@ -14,6 +14,7 @@ function doPost(e) {
     const req = JSON.parse(e.postData.contents);
     if (req.action === 'sendReport')   return out(sendMonthReport(req.year, req.month));
     if (req.action === 'writeFattura') return out(writeFattura(req));
+    if (req.action === 'writeDistributore') return out(writeDistributore(req));
     return out(writeToSheet(req.fields, req.date, req.note || ''));
   } catch(err) {
     return out({ error: err.message });
@@ -45,6 +46,19 @@ function rowLabel(val) {
   if (val instanceof Date) return formatLabel(val);
   const s = String(val).trim();
   return /^[a-z]{3}\s\d{2}\/\d{2}$/.test(s) ? s : null;
+}
+
+// Colonna N "Distributore" (dal 2027): incasso del distributore automatico, che lo
+// trasmette da solo e non passa dalla cassa. Sta dopo le Note per non spostare le
+// altre colonne. I fogli senza questa intestazione (2026) funzionano come prima.
+const COL_DISTR = 14, TITOLO_DISTR = 'Distributore';
+function haDistributore(sheet) {
+  if (sheet.getMaxColumns && sheet.getMaxColumns() < COL_DISTR) return false;
+  return sheet.getRange(1, COL_DISTR, Math.min(sheet.getLastRow(), 10), 1).getValues()
+              .some(r => String(r[0]).trim() === TITOLO_DISTR);
+}
+function formulaTotale(row, conDistributore) {
+  return '=SUM(B' + row + ':J' + row + ')-K' + row + (conDistributore ? '+N' + row : '');
 }
 
 function writeToSheet(fields, dateStr, note) {
@@ -83,9 +97,12 @@ function writeToSheet(fields, dateStr, note) {
   else                         existingFatt = 0;
   const fatture      = Math.round((existingFatt + newQuota) * 100) / 100;
 
+  const conDistr = haDistributore(sheet);
+  const distr    = conDistr ? parseFloat(sheet.getRange(targetRow, COL_DISTR).getValue()) || 0 : 0;
+
   const F     = fields;
   const total = [F.asl, F.farmaco, F.parafarmaco, F.varie, F.servizi0, F.serviziIva, F.shopper, F.dpi]
-                .reduce((s, v) => s + (parseFloat(v) || 0), 0) + fatture - (parseFloat(F.scontrini) || 0);
+                .reduce((s, v) => s + (parseFloat(v) || 0), 0) + fatture - (parseFloat(F.scontrini) || 0) + distr;
 
   // La colonna A (data) non si riscrive: Google Fogli in italiano legge
   // "mar 27/10" come 27 marzo 2010 e corrompe tutti i martedì.
@@ -93,7 +110,7 @@ function writeToSheet(fields, dateStr, note) {
     n(F.asl), n(F.farmaco), n(F.parafarmaco), n(F.varie),
     n(F.servizi0), n(F.serviziIva), n(F.shopper), n(F.dpi), n(fatture), n(F.scontrini)
   ]]);
-  sheet.getRange(targetRow, 12).setFormula(`=SUM(B${targetRow}:J${targetRow})-K${targetRow}`);
+  sheet.getRange(targetRow, 12).setFormula(formulaTotale(targetRow, conDistr));
   try { fattCell.setNote(NOTA_QUOTA + newQuota); } catch (e) { /* nota non essenziale */ }
 
   // Colonna M: non cancellare i n. di fattura già annotati; la nota dello
@@ -129,7 +146,8 @@ function sendMonthReport(year, month) {
   if (!sheet) throw new Error('Tab "' + monthName + '" non trovato');
   const lastRow = sheet.getLastRow();
   if (lastRow < 1) throw new Error('Nessun dato nel tab ' + monthName);
-  const data = sheet.getRange(1, 1, lastRow, 13).getValues();
+  const headers = haDistributore(sheet) ? COL_HEADERS.concat(TITOLO_DISTR) : COL_HEADERS;
+  const data = sheet.getRange(1, 1, lastRow, headers.length).getValues();
   const rows = [];
   data.forEach(r => {
     const label = rowLabel(r[0]);
@@ -138,13 +156,13 @@ function sendMonthReport(year, month) {
   if (rows.length === 0) throw new Error('Nessuna riga con dati trovata per ' + monthName + ' ' + year);
 
   // CSV con BOM per Excel
-  const csvLines = [COL_HEADERS.join(';')];
+  const csvLines = [headers.join(';')];
   rows.forEach(r => csvLines.push(r.map(v => String(v).replace(/;/g, ',')).join(';')));
   const csv = '﻿' + csvLines.join('\r\n');
 
   // Tabella HTML
   let tbl = '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-family:sans-serif;font-size:13px">';
-  tbl += '<thead><tr>' + COL_HEADERS.map(h => `<th style="background:#4f8ef7;color:#fff;padding:6px 10px;text-align:left">${h}</th>`).join('') + '</tr></thead><tbody>';
+  tbl += '<thead><tr>' + headers.map(h => `<th style="background:#4f8ef7;color:#fff;padding:6px 10px;text-align:left">${h}</th>`).join('') + '</tr></thead><tbody>';
   rows.forEach((r, i) => {
     tbl += `<tr style="background:${i % 2 === 0 ? '#f5f5f5' : '#fff'}">` +
       r.map(v => `<td style="padding:5px 10px">${v !== '' ? v : ''}</td>`).join('') + '</tr>';
@@ -213,6 +231,86 @@ function writeFattura(req) {
   if (nota || existingNote) sheet.getRange(targetRow, 13).setValue(newNote);
 
   return { ok: true, data: label, dailyTotal: newFatture };
+}
+
+// Incasso del distributore. Se per quel giorno c'è già un importo non scrive nulla e
+// torna { esistente }: l'app chiede se sommare o sostituire e rimanda la richiesta con
+// "modo" e "atteso" (l'importo mostrato). Se intanto è cambiato, chiede di nuovo:
+// così un doppio invio non somma due volte.
+function writeDistributore(req) {
+  const importo = Math.round(Number(req.importo) * 100) / 100;
+  if (!(importo > 0)) throw new Error('Importo del distributore non valido');
+  const date = new Date(req.data + 'T12:00:00');
+  const year = date.getFullYear();
+  const ssId = FOGLI[year];
+  if (!ssId) throw new Error('Foglio ' + year + ' non configurato nella costante FOGLI');
+  const monthName = MONTH_NAMES[date.getMonth()];
+  const sheet     = SpreadsheetApp.openById(ssId).getSheetByName(monthName);
+  if (!sheet) throw new Error('Tab "' + monthName + '" non trovato');
+  if (!haDistributore(sheet)) throw new Error('Nel foglio ' + year + ' non c\'è la colonna Distributore: scrivi l\'importo a mano nel foglio');
+  const label = formatLabel(date);
+  const row   = findDateRow(sheet, label, date);
+  if (row < 0) throw new Error('Data "' + label + '" non trovata nel tab ' + monthName);
+
+  const cell      = sheet.getRange(row, COL_DISTR);
+  const esistente = parseFloat(cell.getValue()) || 0;
+  const scelto    = req.modo === 'somma' || req.modo === 'sostituisci';
+  if (esistente && !(scelto && Number(req.atteso) === esistente)) return { esistente: esistente, data: label };
+
+  const totale = req.modo === 'somma' ? Math.round((esistente + importo) * 100) / 100 : importo;
+  cell.setValue(totale);
+  const notaCell = sheet.getRange(row, 13);
+  const note     = String(notaCell.getValue() || '').trim();
+  const nota     = String(req.note || '').trim();
+  if (nota && note.split(' · ').indexOf(nota) < 0) notaCell.setValue(note ? note + ' · ' + nota : nota);
+  return { ok: true, data: label, totale: totale };
+}
+
+// Aggiunge la colonna "Distributore" ai 12 mesi: da lanciare UNA VOLTA dall'editor.
+// Controlla tutto prima di scrivere. L'intestazione si scrive per ultima: un mese che
+// ce l'ha già viene saltato, uno interrotto a metà viene rifatto.
+function aggiungiDistributore2027() { return aggiungiDistributore(2027); }
+
+function aggiungiDistributore(year) {
+  if (!(year >= 2027)) throw new Error('Il foglio ' + year + ' resta senza colonna Distributore (si parte dal 2027).');
+  const ssId = FOGLI[year];
+  if (!ssId) throw new Error('Foglio ' + year + ' non configurato nella costante FOGLI');
+  const ss = SpreadsheetApp.openById(ssId);
+  const report = [], plans = [];
+  MONTH_NAMES.forEach((monthName, m) => {
+    const stop  = msg => { throw new Error(monthName + ': ' + msg + '. Nessuna modifica al foglio.'); };
+    const sheet = ss.getSheetByName(monthName);
+    if (!sheet) stop('tab non trovato');
+    if (haDistributore(sheet)) { report.push(monthName + ': già presente, non toccato'); return; }
+    const colA   = sheet.getRange(1, 1, sheet.getLastRow(), 1).getValues().map(r => r[0]);
+    const header = colA.findIndex(v => String(v).trim() === 'Data');
+    const totali = colA.findIndex(v => String(v).trim() === 'TOTALI');
+    const perc   = colA.findIndex(v => String(v).trim() === 'PERCENTUALI');
+    if (header < 0 || totali < 0 || perc < 0) stop('riga Data, TOTALI o PERCENTUALI non trovata');
+    const days = new Date(year, m + 1, 0).getDate();
+    for (let d = 1; d <= days; d++) {
+      const exp = formatLabel(new Date(year, m, d, 12));
+      if (rowLabel(colA[header + d]) !== exp) stop('riga ' + (header + d + 1) + ', atteso "' + exp + '", trovato "' + colA[header + d] + '"');
+    }
+    const first = header + 2;
+    if (sheet.getMaxColumns() >= COL_DISTR &&
+        sheet.getRange(first, COL_DISTR, days, 1).getValues().some(r => r[0] !== '')) stop('la colonna N contiene già dei dati');
+    plans.push({ sheet, monthName, header: header + 1, first, days, totali: totali + 1, perc: perc + 1 });
+  });
+
+  plans.forEach(p => {
+    const s = p.sheet;
+    if (s.getMaxColumns() < COL_DISTR) s.insertColumnsAfter(s.getMaxColumns(), COL_DISTR - s.getMaxColumns());
+    const rows = p.perc - p.header + 1;
+    s.getRange(p.header, 11, rows, 1).copyTo(s.getRange(p.header, COL_DISTR, rows, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+    s.getRange(p.first, 12, p.days, 1).setFormulas(Array.from({ length: p.days }, (_, i) => [formulaTotale(p.first + i, true)]));
+    s.getRange(p.totali, COL_DISTR).setFormula('=SUM(N' + p.first + ':N' + (p.first + p.days - 1) + ')');
+    s.getRange(p.perc, COL_DISTR).setFormula('=IFERROR(N' + p.totali + '/$L$' + p.totali + ',0)');
+    s.getRange(p.header, COL_DISTR).setValue(TITOLO_DISTR);
+    report.push(p.monthName + ': colonna aggiunta');
+  });
+  Logger.log(report.join('\n'));
+  return report;
 }
 
 // Riparazione una tantum delle date in colonna A (bug dei martedì letti come marzo).
@@ -302,13 +400,12 @@ function preparaAnno(year) {
   });
 
   plans.forEach(p => {
+    const conDistr = haDistributore(p.sheet);
+    if (conDistr) p.sheet.getRange(p.first, COL_DISTR, p.days, 1).clearContent();
     p.sheet.getRange(p.first, 2, p.days, 10).clearContent();
     p.sheet.getRange(p.first, 13, p.days, 1).clearContent();
     p.sheet.getRange(p.first, 1, p.days, 13).clearNote();
-    p.sheet.getRange(p.first, 12, p.days, 1).setFormulas(p.labels.map((_, i) => {
-      const row = p.first + i;
-      return ['=SUM(B' + row + ':J' + row + ')-K' + row];
-    }));
+    p.sheet.getRange(p.first, 12, p.days, 1).setFormulas(p.labels.map((_, i) => [formulaTotale(p.first + i, conDistr)]));
     p.sheet.getRange(1, 1).setNumberFormat('@').setValue(p.monthName + ' ' + year);
     p.sheet.getRange(p.first, 1, p.days, 1).setNumberFormat('@').setValues(p.labels);
     report.push(p.monthName + ': pronto');

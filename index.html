@@ -101,6 +101,10 @@
   .report-err { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.2); border-radius: 8px; padding: 12px 14px; font-size: 15px; color: var(--red); }
   #fattura-panel { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; flex-direction: column; gap: 12px; }
   #fattura-panel.show { display: flex; }
+  #distributore-panel { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; flex-direction: column; gap: 12px; }
+  #distributore-panel.show { display: flex; }
+  #dis-scelta { gap: 8px; }
+  #dis-scelta button { flex: 1; }
 </style>
 </head>
 <body>
@@ -180,6 +184,29 @@
     <div id="fat-result" style="display:none"></div>
   </div>
 
+  <div class="settings-toggle" onclick="toggleDistributore()">🏪 Incasso distributore</div>
+  <div id="distributore-panel">
+    <div class="setting-row">
+      <label>Data</label>
+      <input type="date" id="dis-data" autocomplete="off">
+    </div>
+    <div class="setting-row">
+      <label>Importo (€)</label>
+      <input type="text" id="dis-importo" placeholder="0,00" inputmode="decimal" autocomplete="off">
+    </div>
+    <div class="setting-row">
+      <label>Note (facoltative)</label>
+      <input type="text" id="dis-note" autocomplete="off">
+    </div>
+    <button class="btn-primary" id="dis-btn" onclick="registraDistributore()">🏪 Registra incasso</button>
+    <div id="dis-result" style="display:none"></div>
+    <div id="dis-scelta" style="display:none">
+      <button class="btn-ghost" onclick="registraDistributore('somma')">Somma</button>
+      <button class="btn-ghost" onclick="registraDistributore('sostituisci')">Sostituisci</button>
+      <button class="btn-ghost" onclick="annullaDistributore()">Annulla</button>
+    </div>
+  </div>
+
   <div class="settings-toggle" onclick="toggleReport()">📤 Invia report mensile</div>
   <div id="report-panel">
     <div class="setting-row">
@@ -202,7 +229,7 @@
     </div>
     <button class="btn-save" onclick="saveSettings()">Salva</button>
   </div>
-  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.7</div>
+  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.5.0</div>
   <button onclick="window.close()" style="width:100%;background:transparent;border:1px solid var(--border);border-radius:12px;padding:14px;color:var(--muted);font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px;">✕ Chiudi app</button>
 </main>
 <script>
@@ -235,6 +262,7 @@ window.addEventListener('load', () => {
   document.getElementById('script-url').value = localStorage.getItem('gas_url') || DEFAULT_URL;
   document.getElementById('date-input').value = new Date().toISOString().split('T')[0];
   document.getElementById('fat-data').value = new Date().toISOString().split('T')[0];
+  document.getElementById('dis-data').value = new Date().toISOString().split('T')[0];
   const now = new Date();
   document.getElementById('report-month').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
   checkKeyWarning();
@@ -247,6 +275,7 @@ function getKey() { return localStorage.getItem('gemini_key') || ''; }
 function getUrl() { return (localStorage.getItem('gas_url') || DEFAULT_URL).trim(); }
 
 function toggleFattura()  { document.getElementById('fattura-panel').classList.toggle('show'); }
+function toggleDistributore() { document.getElementById('distributore-panel').classList.toggle('show'); }
 function toggleReport()   { document.getElementById('report-panel').classList.toggle('show'); }
 function toggleSettings() { document.getElementById('settings-panel').classList.toggle('show'); }
 function openSettings()   { document.getElementById('settings-panel').classList.add('show'); document.getElementById('settings-panel').scrollIntoView({behavior:'smooth'}); }
@@ -542,6 +571,63 @@ async function registraFattura() {
     result.style.display = 'block';
   } finally {
     btn.disabled = false;
+  }
+}
+
+// "6.969,00", "6969,5", "6.969" (migliaia) e "12.50" → numero; null se non è un importo > 0.
+function leggiImporto(testo) {
+  let t = String(testo || '').replace(/[€\s]/g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t)) t = t.replace(/\./g, '');
+  t = t.replace(',', '.');
+  return /^\d+(\.\d{1,2})?$/.test(t) && Number(t) > 0 ? Number(t) : null;
+}
+
+let disInAttesa = null;   // richiesta ferma alla domanda "sommare o sostituire?"
+
+function esitoDistributore(testo, ok) {
+  const el = document.getElementById('dis-result');
+  el.className = ok ? 'report-ok' : 'report-err'; el.textContent = testo; el.style.display = 'block';
+}
+function annullaDistributore() {
+  disInAttesa = null;
+  document.getElementById('dis-scelta').style.display = 'none';
+  document.getElementById('dis-result').style.display = 'none';
+}
+
+async function registraDistributore(modo) {
+  let req;
+  if (modo) {
+    if (!disInAttesa) return;
+    req = { ...disInAttesa, modo };
+  } else {
+    const importo = leggiImporto(document.getElementById('dis-importo').value);
+    const data    = document.getElementById('dis-data').value;
+    annullaDistributore();
+    if (!data || importo === null) return esitoDistributore('⚠️ Controlla data e importo (es. 1.250,00).', false);
+    req = { action: 'writeDistributore', data, importo, note: document.getElementById('dis-note').value.trim() };
+  }
+  annullaDistributore();
+  const btn = document.getElementById('dis-btn');
+  if (btn.disabled) return;
+  btn.disabled = true; setStatus('Registrazione incasso…');
+  try {
+    const resp = await fetch(getUrl(), { method: 'POST', body: JSON.stringify(req) });
+    const res  = JSON.parse(await resp.text());
+    if (res.error) throw new Error(res.error);
+    if (res.esistente) {
+      disInAttesa = { action: req.action, data: req.data, importo: req.importo, note: req.note, atteso: res.esistente };
+      esitoDistributore('⚠️ ' + res.data + ': c\'è già un incasso di ' + euro(res.esistente) + '. Vuoi sommare ' + euro(req.importo) + ' o sostituirlo?', false);
+      document.getElementById('dis-scelta').style.display = 'flex';
+      return;
+    }
+    if (!res.ok) throw new Error('Risposta non prevista: controlla il foglio');
+    esitoDistributore('✓ Registrato: ' + res.data + ', distributore ' + euro(res.totale), true);
+    document.getElementById('dis-importo').value = '';
+    document.getElementById('dis-note').value = '';
+  } catch(err) {
+    esitoDistributore('⚠️ ' + err.message, false);
+  } finally {
+    hideStatus(); btn.disabled = false;
   }
 }
 
