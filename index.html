@@ -202,7 +202,7 @@
     </div>
     <button class="btn-save" onclick="saveSettings()">Salva</button>
   </div>
-  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.4</div>
+  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.5</div>
   <button onclick="window.close()" style="width:100%;background:transparent;border:1px solid var(--border);border-radius:12px;padding:14px;color:var(--muted);font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px;">✕ Chiudi app</button>
 </main>
 <script>
@@ -465,6 +465,7 @@ async function writeToSheet() {
   if (senzaColonna.length) return showError('Scegli la colonna per: ' + senzaColonna.join(', ') + '.');
   if (writing) return;  // un salvataggio è già in corso: niente doppio invio
   writing = true;
+  document.getElementById('error-box').style.display = 'none';
   setStatus('Scrittura nel foglio…'); document.getElementById('write-btn').disabled = true;
   try {
     const resp = await fetch(getUrl(), { method: 'POST', body: JSON.stringify({ fields, date, note }) });

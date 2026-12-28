@@ -161,3 +161,14 @@ test('analyzeImage chiede i reparti a Gemini e mostra il risultato', async () =>
   const schema = app.richieste[0].generationConfig.responseSchema;
   assert.ok(schema.properties.reparti && schema.properties.totaleLordo && schema.properties.totaleSconto);
 });
+
+test('dopo aver scelto la colonna e scritto, il messaggio di errore sparisce', async () => {
+  const app = loadApp();
+  app.mostra(app.api.leggiReparti(SCONTRINO));
+  await app.api.writeToSheet();
+  assert.strictEqual(app.el('error-box').style.display, 'block');
+  app.api.assegnaReparto(0, 'varie');
+  await app.api.writeToSheet();
+  assert.strictEqual(app.scritture.length, 1);
+  assert.strictEqual(app.el('error-box').style.display, 'none');
+});
