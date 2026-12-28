@@ -202,7 +202,7 @@
     </div>
     <button class="btn-save" onclick="saveSettings()">Salva</button>
   </div>
-  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.6</div>
+  <div style="text-align:center;font-size:13px;color:var(--muted);padding:10px 0 4px">v1.4.7</div>
   <button onclick="window.close()" style="width:100%;background:transparent;border:1px solid var(--border);border-radius:12px;padding:14px;color:var(--muted);font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px;">✕ Chiudi app</button>
 </main>
 <script>
@@ -220,11 +220,12 @@ let daAssegnare = [];   // reparti senza colonna certa: [{nome, importo, campo}]
 let totaleScontrino = null, totaleConfermato = null;   // controllo del totale prima di scrivere
 
 // Cassa nuova: colonna del foglio in base al NOME del reparto (i numeri sono cambiati).
-// VARIE 05 e PRODOTTI ESENTI non ci sono apposta: la colonna non è confermata e
-// l'app la chiede ogni volta. Quando si saprà, basta aggiungere qui una riga.
+// VARIE 05 = occhiali da lettura → Varie (deciso il 28/12/2026).
+// PRODOTTI ESENTI non c'è apposta: la colonna non è confermata e l'app la chiede
+// ogni volta. Quando si saprà, basta aggiungere qui una riga.
 const REPARTI = {
   'ASL': 'asl', 'FARMACO': 'farmaco', 'PARAFARMACO': 'parafarmaco',
-  'VARIE': 'varie', 'VARIE 04': 'varie',
+  'VARIE': 'varie', 'VARIE 04': 'varie', 'VARIE 05': 'varie',
   'SERVIZI NON DETRAIBILI': 'serviziIva', 'NOLEGGI E SERVIZI': 'serviziIva',
   'SERVIZI ESENTI': 'servizi0', 'SHOPPER': 'shopper', 'DPI': 'dpi',
 };

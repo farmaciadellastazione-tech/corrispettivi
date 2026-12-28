@@ -55,6 +55,8 @@ const SCONTRINO = {
   data: '2026-12-28', totaleLordo: 3935.24, totaleSconto: -184.10,
   reparti: [rep('FARMACO', 3204.96, -121.87), rep('VARIE', 15.90), rep('PARAFARMACO', 674.78, -62.23), rep('VARIE 05', 39.60)],
 };
+// Stessi importi, ma con un reparto senza colonna certa al posto di VARIE 05
+const CON_ESENTI = { ...SCONTRINO, reparti: [...SCONTRINO.reparti.slice(0, 3), rep('PRODOTTI ESENTI', 39.60)] };
 const conReparti = reparti => ({
   data: '2026-12-29', reparti,
   totaleLordo:  reparti.reduce((s, r) => s + r.lordo, 0),
@@ -66,13 +68,13 @@ test('scontrino vero: importi netti, tolto lo sconto di ogni reparto', () => {
   assert.strictEqual(r.data, '2026-12-28');
   assert.strictEqual(r.farmaco, 3083.09);
   assert.strictEqual(r.parafarmaco, 612.55);
-  assert.strictEqual(r.varie, 15.90);
+  assert.strictEqual(r.varie, 55.50);   // VARIE 15,90 + VARIE 05 39,60
   assert.strictEqual(r.avviso, '');
 });
 
-test('VARIE 05 non viene assegnato da solo a nessuna colonna', () => {
+test('VARIE 05 (occhiali da lettura) va in Varie senza chiedere', () => {
   const r = loadApp().api.leggiReparti(SCONTRINO);
-  assert.deepStrictEqual(r.daAssegnare, [{ nome: 'VARIE 05', importo: 39.60 }]);
+  assert.deepStrictEqual(r.daAssegnare, []);
   assert.strictEqual(r.dpi, 0);
 });
 
@@ -111,15 +113,15 @@ test('scontrino di azzeramento (senza reparti): errore che dice quale fotografar
 
 test('finché un reparto non ha la colonna non si scrive nel foglio', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   await app.api.writeToSheet();
   assert.strictEqual(app.scritture.length, 0);
-  assert.match(app.el('error-box').textContent, /VARIE 05/);
+  assert.match(app.el('error-box').textContent, /PRODOTTI ESENTI/);
 });
 
 test('scelta la colonna l\'importo si somma lì; cambiando idea si sposta', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   app.api.assegnaReparto(0, 'varie');
   assert.strictEqual(app.el('f-varie').value, '55,50');
   app.api.assegnaReparto(0, 'dpi');
@@ -135,7 +137,7 @@ test('scelta la colonna l\'importo si somma lì; cambiando idea si sposta', asyn
 
 test('tolta la scelta, l\'importo esce dalla colonna e la scrittura è di nuovo bloccata', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   app.api.assegnaReparto(0, 'dpi');
   app.api.assegnaReparto(0, '');
   assert.strictEqual(app.el('f-dpi').value, '');
@@ -145,7 +147,7 @@ test('tolta la scelta, l\'importo esce dalla colonna e la scrittura è di nuovo 
 
 test('"Nuovo scontrino" dimentica i reparti da assegnare', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   app.api.resetAll();
   app.mostra({ data: '2026-12-29', farmaco: 100 });
   await app.api.writeToSheet();
@@ -153,7 +155,7 @@ test('"Nuovo scontrino" dimentica i reparti da assegnare', async () => {
 });
 
 test('analyzeImage chiede i reparti a Gemini e mostra il risultato', async () => {
-  const app = loadApp(SCONTRINO);
+  const app = loadApp(CON_ESENTI);
   await app.api.analizza();
   assert.notStrictEqual(app.el('error-box').style.display, 'block');
   assert.strictEqual(app.el('date-input').value, '2026-12-28');
@@ -164,7 +166,7 @@ test('analyzeImage chiede i reparti a Gemini e mostra il risultato', async () =>
 
 test('dopo aver scelto la colonna e scritto, il messaggio di errore sparisce', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   await app.api.writeToSheet();
   assert.strictEqual(app.el('error-box').style.display, 'block');
   app.api.assegnaReparto(0, 'varie');
@@ -202,7 +204,7 @@ test('tra le colonne da scegliere ci sono anche Fatture e Scont. annullati', () 
 
 test('se il totale non è quello dello scontrino si scrive solo premendo una seconda volta', async () => {
   const app = loadApp();
-  app.mostra(app.api.leggiReparti(SCONTRINO));
+  app.mostra(app.api.leggiReparti(CON_ESENTI));
   app.el('f-dpi').value = '39,60';          // scritto a mano...
   app.api.assegnaReparto(0, 'dpi');         // ...e poi anche scelto: 79,20
   await app.api.writeToSheet();
